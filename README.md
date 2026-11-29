@@ -28,6 +28,8 @@ How to use:
      * `Input_Images`
      * `Input_Masks`
   3. Place the SEM images in the `Input_Images` folder and some exemplary particle outlines (white on a black background, see `Archive/Automatic_SEM_Image_Segmentation/Input_Masks` for examples) in the `Input_Masks` directory.
+     
+     *Several particle types (version 1.3.0 and later):* If your images show particle types that look very different (e.g., different materials or imaging conditions), put the images and exemplary masks of each type into subfolders with the same name, e.g., `Input_Images/TiO2` and `Input_Masks/TiO2`, `Input_Images/Au` and `Input_Masks/Au`. The WGAN and CycleGAN are then trained separately for every particle type (working directories `1_WGAN/<type>` and `2_CycleGAN/<type>`, generated files are prefixed with the type name), and a single UNet is trained on the fake images of all types and used to segment all images (results in `Output_Masks_UNet/<type>`). The mask simulation settings, `DARK_BACKGROUND`, and `NUM_SIMULATED_MASKS` can be set for individual types in `PARTICLE_TYPE_SETTINGS` in `StartProcess.py`. Images placed directly in `Input_Images` next to the subfolders are treated as an additional type called `default` (with the masks placed directly in `Input_Masks`). Without subfolders, everything works as before.
   4. Install the required packages for the version you downloaded by running
 	 ```
 	 pip install -r requirements.txt
@@ -38,6 +40,30 @@ How to use:
   
 Releases:
 -----------------
+  * **1.3.0**
+	New release (with the help of *Claude Opus 5.5 High*) with several fixes that affect the training dynamics and the quality of the results, some new options, and some breaking changes. Models trained with previous versions are not compatible with this version (UNet), and results will differ from previous versions. For requirements, see requirements.txt in the subfolder. *NB: Tensorflow 2.17.0 has a known issue with setting some library paths correctly. If it does not run on the GPU, consider the fix described [here](https://github.com/tensorflow/tensorflow/issues/113541).*
+	- Bugfixes in CycleGAN:
+		* Masks were shifted by up to 3 pixels with respect to the particles when running inference on whole images whose height or width is not a multiple of 8 (the padding added in the generator was not removed again).
+		* The linear learning rate decay had no effect (only the unused default optimizer was updated, not the 4 optimizers of the generators and discriminators).
+		* The image pool had no effect with the tensorflow backend (it is now implemented with tensor operations, so it also works inside compiled functions), and it only returned 2 images per batch with both backends.
+		* The generators were trained with different objectives with the tensorflow and pytorch backends. Now both backends behave the same: each generator is only updated with the gradients of its "own" losses (this keeps the image-to-mask generator from hiding image information in the masks). The original behavior (both generators are updated with all losses) can be restored with `full_cycle_gradients = True`.
+		* The training images for CycleGAN had inconsistent intensity ranges (augmented image tiles were not contrast-stretched like the other tiles, and 16 bit images overflowed), and the filter for removing background tiles compared intensities on different scales.
+		* The images saved after each epoch were generated from modified (rescaled) test images.
+	- New options to reduce shifted masks and "hallucinated" particles: noise can be added to the fake masks in the cycle (`cycle_noise_std`), and synthetic image/mask pairs in which a large fraction of the particles lies outside the mask can be discarded (`max_hallucination_fraction` in step 5).
+	- UNet: the network now outputs logits, and the losses are computed from the logits (numerically more stable than from probabilities). The decoder now uses the number of filters specified by `UNET_FILTERS` (previously hard-coded to 32, as in the original MultiResUNet implementation). The weight decay can now be set via `weight_decay`.
+	- WGAN: the gradient penalty is now calculated at points sampled uniformly between real and fake images (as in the WGAN-GP paper), and `grid_type` is now respected when simulating masks (previously, a hexagonal grid was always used when `max_overlap` was set, so the minimum and maximum number of particles were ignored). Without a grid, the minimum and maximum number of particles now refer to the image tile (previously, the particles were distributed over a much larger padded canvas, so only ~30% of them ended up in the tile), and particles that are discarded because of `max_overlap` are replaced.
+	- Several smaller bugfixes (e.g., loading the most recent model, the GPU selection in `StartProcess.py`, loading RGB(A) and 16 bit images, and some measurements in `Measurements.py`), and type annotations for all functions.
+	- Multi-GPU training is not supported (`keras.distribution` is only implemented for the JAX backend), a warning is shown instead.
+	- Faster mask simulation and post-processing (identical results): `numba` was added to the requirements (it is used automatically by `opensimplex` to generate the Perlin noise, which makes simulating the masks ~25x faster), and the conversion to 4-connectivity (~500x) and the calculation of mean particle intensities (~30x) were vectorized.
+	- New feature: several particle types can be processed in one run by putting their images and masks into subfolders of `Input_Images` and `Input_Masks` (see "How to use"). The WGAN and CycleGAN are trained per particle type (with individual mask simulation settings, if desired), and one UNet is trained on all of them.
+    - Comparison of performance on the training and test datasets in this repository when run with standard parameters (only one run, (mostly) unseeded random number generators, tested on a 40GB shard of an A100 GPU on Ubuntu 24.04.5 LTS, python 3.12.16, CUDA as supplied by the respective Tensorflow and Torch versions, KMD Version: 615.71.10):
+      
+      | backend        | Avg IoU (Img) | Avg IoU (Inst - Legacy) | Avg IoU (Inst - New) | Avg F1 (Inst - New) | Avg Youdens Index | run time |
+      |----------------|---------------|-------------------------|----------------------|---------------------|-------------------|----------|
+      | tensorflow     | 0.8799        | 0.6184                  | 0.8459               | 0.7841              | 0.9250            | 3:17 h   |
+      | pytorch        | 0.8749        | 0.6198                  | 0.8478               | 0.7450              | 0.9122            | 5:51 h   |
+      | publ. (v1.0.0) | 0.8108        | 0.6544                  | -                    | -                   | 0.8546            | -        |
+      
   * **1.2.0**
 	All code, models and training loops were ported to Keras v3, so the entire workflow can now be run with tensorflow or pytorch as a backend with minimal changes. To use pytorch instead of tensorflow, just change the second and third lines in `StartProcess.py` to:
 	```python
@@ -105,7 +131,7 @@ Parts of the code used in this project are based on code published under the fol
      * The WGAN implementation used in these versions is based on the work by A. K. Nain published on the [Keras website](https://keras.io/examples/generative/wgan_gp/) under the [Apache License v2.0](https://www.apache.org/licenses/LICENSE-2.0.txt).  
      * The cycleGAN implementation used in these versions is based on the work by S. T. Karlson published on [GitHub](https://github.com/simontomaskarlsson/CycleGAN-Keras) under the [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0-standalone.html).  
      * The MultiRes UNet implementation used in these versions is based on the work by N. Ibtehaz published on [GitHub](https://github.com/nibtehaz/MultiResUNet) under the [MIT license](https://opensource.org/licenses/MIT).  
-  2. Versions 1.1.x and 1.2.x
+  2. Versions >= 1.1.0
      * The Python implementation of the workflow is published under the [MIT license](https://opensource.org/licenses/MIT).
      * The WGAN implementation used in these versions is based on the work by A. K. Nain published on the [Keras website](https://keras.io/examples/generative/wgan_gp/) under the [Apache License v2.0](https://www.apache.org/licenses/LICENSE-2.0.txt).  
      * The cycleGAN implementation used in these versions is based on the work by A. K. Nain published on [Keras website](https://keras.io/examples/generative/cyclegan/) under the [Apache License v2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) and J. Y. Zhu et al. published on [GitHub](https://github.com/junyanz/pytorch-CycleGAN-and-pix2pix) under the [BSD license](https://opensource.org/license/bsd-2-clause).  
